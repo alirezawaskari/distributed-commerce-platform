@@ -1,0 +1,25 @@
+syntax = "proto3";
+
+package user.v1;
+
+option go_package = "github.com/alirezawaskari/distributed-commerce-platform/pkg/genproto/userpb";
+
+// UserService is consumed internally by order-service to validate that a
+// user exists before an order is accepted. It's the one inter-service call
+// in the platform made synchronously over gRPC rather than through
+// RabbitMQ: order creation needs an authoritative, low-latency answer to
+// "is this a real, active user" before it will even open a transaction.
+service UserService {
+  rpc GetUser(GetUserRequest) returns (GetUserResponse);
+}
+
+message GetUserRequest {
+  string user_id = 1;
+}
+
+message GetUserResponse {
+  string user_id = 1;
+  string email = 2;
+  string full_name = 3;
+  string status = 4;
+}

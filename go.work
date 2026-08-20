@@ -1,0 +1,12 @@
+go 1.25.0
+
+use (
+	./pkg
+	./services/event-processor
+	./services/gateway
+	./services/notification-service
+	./services/order-service
+	./services/payment-service
+	./services/user-service
+	./test/integration
+)

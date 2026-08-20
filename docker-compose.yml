@@ -1,0 +1,217 @@
+name: distributed-commerce
+
+x-service-build: &service-build
+  context: .
+  dockerfile: deploy/docker/Dockerfile.service
+
+x-common-env: &common-env
+  RABBITMQ_URL: amqp://platform:platform@rabbitmq:5672/
+  REDIS_ADDR: redis:6379
+  OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
+  LOG_LEVEL: info
+
+services:
+  # ---- infrastructure ----------------------------------------------------
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports: ["5432:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: platform
+      RABBITMQ_DEFAULT_PASS: platform
+    ports:
+      - "5672:5672"   # AMQP
+      - "15672:15672" # management UI
+      - "15692:15692" # prometheus metrics
+    volumes:
+      - ./deploy/rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+      - rabbitmqdata:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.58
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686" # UI
+      - "4317"        # OTLP gRPC (internal)
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.106.0
+    command: ["--config=/etc/otel-collector-config.yaml"]
+    volumes:
+      - ./deploy/otel-collector/config.yaml:/etc/otel-collector-config.yaml:ro
+    depends_on: [jaeger]
+
+  prometheus:
+    image: prom/prometheus:v2.54.0
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports: ["9090:9090"]
+    depends_on: [gateway]
+
+  grafana:
+    image: grafana/grafana:11.1.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    ports: ["3002:3000"]
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on: [prometheus]
+
+  # ---- application services ----------------------------------------------
+
+  user-service:
+    build:
+      <<: *service-build
+      args: { SERVICE: user-service }
+    environment:
+      <<: *common-env
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/users?sslmode=disable
+      HTTP_PORT: "8081"
+      GRPC_PORT: "9091"
+    ports: ["8081:8081", "9091:9091"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8081/healthz/live"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  order-service:
+    build:
+      <<: *service-build
+      args: { SERVICE: order-service }
+    environment:
+      <<: *common-env
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/orders?sslmode=disable
+      HTTP_PORT: "8082"
+      USER_SERVICE_ADDR: user-service:9091
+    ports: ["8082:8082"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+      user-service: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8082/healthz/live"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  payment-service:
+    build:
+      <<: *service-build
+      args: { SERVICE: payment-service }
+    environment:
+      <<: *common-env
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/payments?sslmode=disable
+      HTTP_PORT: "8083"
+      PAYMENT_TRANSIENT_ERROR_RATE: "0.10"
+      PAYMENT_DECLINE_RATE: "0.10"
+      PAYMENT_GATEWAY_LATENCY: "150ms"
+    ports: ["8083:8083"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8083/healthz/live"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  notification-service:
+    build:
+      <<: *service-build
+      args: { SERVICE: notification-service }
+    environment:
+      <<: *common-env
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/notifications?sslmode=disable
+      HTTP_PORT: "8084"
+    ports: ["8084:8084"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8084/healthz/live"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  event-processor:
+    build:
+      <<: *service-build
+      args: { SERVICE: event-processor }
+    environment:
+      <<: *common-env
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/event_processor?sslmode=disable
+      HTTP_PORT: "8085"
+    ports: ["8085:8085"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8085/healthz/live"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  gateway:
+    build:
+      <<: *service-build
+      args: { SERVICE: gateway }
+    environment:
+      <<: *common-env
+      HTTP_PORT: "8080"
+      USER_SERVICE_URL: http://user-service:8081
+      ORDER_SERVICE_URL: http://order-service:8082
+      EVENT_PROCESSOR_URL: http://event-processor:8085
+      RATE_LIMIT_RPS: "50"
+      RATE_LIMIT_BURST: "100"
+    ports: ["8080:8080"]
+    depends_on:
+      user-service: { condition: service_healthy }
+      order-service: { condition: service_healthy }
+      event-processor: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/healthz/live"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  pgdata:
+  rabbitmqdata:

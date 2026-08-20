@@ -1,0 +1,26 @@
+# Generic multi-stage build for every Go service in this monorepo. Built
+# from the repository root so the go.work workspace resolves the shared pkg
+# module without it needing to be published anywhere.
+#
+# docker build -f deploy/docker/Dockerfile.service --build-arg SERVICE=order-service .
+FROM golang:1.25-alpine AS build
+ARG SERVICE
+ENV GOSUMDB=off
+RUN apk add --no-cache git
+WORKDIR /src
+
+COPY go.work go.work
+COPY pkg pkg
+COPY services services
+COPY test test
+
+WORKDIR /src/services/${SERVICE}
+RUN --mount=type=cache,target=/root/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    go build -o /out/service ./cmd
+
+FROM alpine:3.20
+RUN apk add --no-cache ca-certificates curl
+COPY --from=build /out/service /usr/local/bin/service
+EXPOSE 8080 9090
+ENTRYPOINT ["/usr/local/bin/service"]

@@ -1,0 +1,14 @@
+/bin/
+*.exe
+.DS_Store
+
+# local scratch from chaos scripts
+/tmp/chaos_order_response.json
+
+# editor
+.vscode/
+.idea/
+
+# env overrides
+.env
+.env.local
