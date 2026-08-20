@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.25"
+
+jobs:
+  unit:
+    name: Build, vet, unit test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: go vet
+        run: make vet
+
+      - name: gofmt check
+        run: |
+          diff <(gofmt -l .) <(echo -n "")
+
+      - name: go build
+        run: make build
+
+      - name: go test
+        run: go test -race ./pkg/... ./services/...
+
+  integration:
+    name: Integration test (docker compose)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Start the platform
+        run: docker compose up -d --build
+
+      - name: Wait for the gateway to become healthy
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8080/healthz/ready >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "gateway never became healthy"
+          docker compose logs
+          exit 1
+
+      - name: Run integration tests
+        run: go test -tags=integration -v ./test/integration/...
+
+      - name: Dump logs on failure
+        if: failure()
+        run: docker compose logs
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

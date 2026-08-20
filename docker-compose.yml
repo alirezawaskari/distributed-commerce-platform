@@ -5,6 +5,7 @@ x-service-build: &service-build
   dockerfile: deploy/docker/Dockerfile.service
 
 x-common-env: &common-env
+  # Dev-only credentials throughout this file, not for any real deployment.
   RABBITMQ_URL: amqp://platform:platform@rabbitmq:5672/
   REDIS_ADDR: redis:6379
   OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
@@ -17,7 +18,7 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: postgres # dev-only, see x-common-env above
     ports: ["5432:5432"]
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -41,7 +42,7 @@ services:
     image: rabbitmq:3.13-management-alpine
     environment:
       RABBITMQ_DEFAULT_USER: platform
-      RABBITMQ_DEFAULT_PASS: platform
+      RABBITMQ_DEFAULT_PASS: platform # dev-only, see x-common-env above
     ports:
       - "5672:5672"   # AMQP
       - "15672:15672" # management UI
@@ -81,7 +82,7 @@ services:
     image: grafana/grafana:11.1.0
     environment:
       GF_SECURITY_ADMIN_USER: admin
-      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin # dev-only, see x-common-env above
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
     ports: ["3002:3000"]

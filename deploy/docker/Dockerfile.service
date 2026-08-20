@@ -5,14 +5,16 @@
 # docker build -f deploy/docker/Dockerfile.service --build-arg SERVICE=order-service .
 FROM golang:1.25-alpine AS build
 ARG SERVICE
-ENV GOSUMDB=off
 RUN apk add --no-cache git
 WORKDIR /src
 
 COPY go.work go.work
 COPY pkg pkg
 COPY services services
-COPY test test
+# go.work lists test/integration as a workspace member, so the build needs
+# its go.mod/go.sum to resolve -- but not its actual test code or the
+# unrelated k6 load-test script, which have no business in a service image.
+COPY test/integration/go.mod test/integration/go.sum test/integration/
 
 WORKDIR /src/services/${SERVICE}
 RUN --mount=type=cache,target=/root/go/pkg/mod \
@@ -20,7 +22,11 @@ RUN --mount=type=cache,target=/root/go/pkg/mod \
     go build -o /out/service ./cmd
 
 FROM alpine:3.20
-RUN apk add --no-cache ca-certificates curl
+RUN apk add --no-cache ca-certificates curl && \
+    addgroup -S app && adduser -S -G app -u 10001 app
 COPY --from=build /out/service /usr/local/bin/service
+USER app:app
 EXPOSE 8080 9090
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD curl -fsS http://localhost:8080/healthz/live || exit 1
 ENTRYPOINT ["/usr/local/bin/service"]
